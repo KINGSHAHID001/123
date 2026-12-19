@@ -25,6 +25,7 @@ PROC_LOCK = threading.RLock()
 
 # ذخیره پردازش ربات‌های کاربران برای امکان متوقف کردن و مدیریت آن‌ها
 active_user_processes = {}
+pending_channel_setup = {}
 
 # سیستم ترجمه دو زبانه (دری و انگلیسی)
 TRANSLATIONS = {
@@ -203,8 +204,8 @@ def load_channels():
   if isinstance(loaded, list):
     return loaded
   default_channels = [
-      {"name": "@hackwhatandetc", "url": "https://t.me/hackwhatandetc", "id": "@hackwhatandetc"},
-      {"name": "@hackwhatandetcb", "url": "https://t.me/hackwhatandetcb", "id": "@hackwhatandetcb"}
+      {"name": "@APP_BY_NOORI", "url": "https://t.me/APP_BY_NOORI", "id": "@APP_BY_NOORI"},
+      {"name": "@APK_BOT_NEW_BY_SHAHID", "url": "https://t.me/APK_BOT_NEW_BY_SHAHID", "id": "@APK_BOT_NEW_BY_SHAHID"}
   ]
   save_channels(default_channels)
   return default_channels
@@ -214,12 +215,44 @@ def save_channels(channels):
   safe_json_save(CHANNELS_FILE, channels)
 
 
+def parse_channel_input(raw_text):
+  text = raw_text.strip()
+  if "," in text:
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) >= 3:
+      return parts[0], parts[1], parts[2]
+    if len(parts) == 2:
+      url_or_id = parts[1]
+      ch_id = url_or_id
+      if "t.me/" in url_or_id and "/+" not in url_or_id and "joinchat" not in url_or_id:
+        slug = url_or_id.split("t.me/")[-1].split("/")[0].lstrip("@")
+        ch_id = "@" + slug
+      return parts[0], url_or_id, ch_id
+
+  if "t.me/" in text:
+    url = text if text.startswith("http") else "https://" + text
+    tail = text.split("t.me/")[-1].split("?")[0].strip("/")
+    if tail.startswith("+") or tail.startswith("joinchat"):
+      ch_id = url
+    else:
+      ch_id = "@" + tail.split("/")[0].lstrip("@")
+    return tail, url, ch_id
+
+  if text.startswith("@"):
+    username = text.lstrip("@")
+    return text, f"https://t.me/{username}", text
+
+  return text, text, text
+
+
 def check_user_membership(user_id):
   channels = load_channels()
   if not channels:
     return True
   for ch in channels:
-    ch_id = ch["id"]
+    ch_id = ch.get("id", "")
+    if not str(ch_id).startswith("@") and not str(ch_id).lstrip("-").isdigit():
+      continue
     try:
       member = bot.get_chat_member(ch_id, int(user_id))
       if member.status not in ["member", "administrator", "creator"]:
@@ -957,8 +990,8 @@ def manage_groups_channels(message):
   channels = load_channels()
   ch_list_text = "\n".join([f"📌 {c['name']} | لینک: {c['url']}" for c in channels])
 
-  text = f"⚙️ **مدیریت کانال و گروه‌های عضویت اجباری**\n\nلیست فعلی:\n{ch_list_text if channels else 'خالی است'}"
-  bot.reply_to(message, text, reply_markup=markup, parse_mode="Markdown")
+  text = f"⚙️ مدیریت کانال و گروه‌های عضویت اجباری\n\nلیست فعلی:\n{ch_list_text if channels else 'خالی است'}"
+  bot.reply_to(message, text, reply_markup=markup)
 
 
 @bot.callback_query_handler(func=lambda call: call.data in ["grp_add", "grp_remove"])
@@ -970,8 +1003,7 @@ def group_callback_handler(call):
   if call.data == "grp_add":
     msg = bot.send_message(
         call.message.chat.id,
-        "✍️ لطفاً لینک کانال را بفرستید (یا طبق فرمت `نام,لینک,آیدی` ارسال کنید):",
-        parse_mode="Markdown"
+        "✍️ لطفاً لینک یا آیدی کانال را بفرستید (هر لینکی قبول می‌شود):"
     )
     bot.register_next_step_handler(msg, save_new_channel_step)
   elif call.data == "grp_remove":
@@ -994,25 +1026,57 @@ def save_new_channel_step(message):
     return
   try:
     text = message.text.strip()
+    if not text:
+      bot.reply_to(message, "❌ لینک یا آیدی خالی است.")
+      return
 
-    if "t.me/" in text:
-      parts = text.split("/")
-      ch_id = "@" + parts[-1]
-      name = "کانال جدید"
-      url = text
-    else:
-      parts = text.split(",")
-      if len(parts) < 3:
-        bot.reply_to(message, "❌ فرمت اشتباه است. لطفاً لینک را بفرستید یا طبق فرمت `نام,لینک,آیدی` عمل کنید.")
+    if "," in text:
+      parts = [p.strip() for p in text.split(",")]
+      if len(parts) >= 3:
+        name, url, ch_id = parts[0], parts[1], parts[2]
+        channels = load_channels()
+        channels.append({"name": name, "url": url, "id": ch_id})
+        save_channels(channels)
+        bot.reply_to(message, f"✅ کانال {name} با لینک {url} و آیدی {ch_id} با موفقیت اضافه شد!")
         return
-      name, url, ch_id = parts[0].strip(), parts[1].strip(), parts[2].strip()
 
-    channels = load_channels()
-    channels.append({"name": name, "url": url, "id": ch_id})
-    save_channels(channels)
-    bot.reply_to(message, f"✅ کانال `{name}` با آیدی `{ch_id}` با موفقیت اضافه شد!")
+    parsed_name, url, ch_id = parse_channel_input(text)
+    pending_channel_setup[str(message.from_user.id)] = {
+        "url": url,
+        "id": ch_id,
+        "default_name": parsed_name,
+    }
+    msg = bot.send_message(
+        message.chat.id,
+        "✍️ نام کانال که برای کاربران قابل مشاهده است را ارسال کنید:"
+    )
+    bot.register_next_step_handler(msg, save_channel_display_name_step)
   except Exception as e:
     bot.reply_to(message, f"❌ خطا: {e}")
+
+
+def save_channel_display_name_step(message):
+  if str(message.from_user.id) != str(INITIAL_ADMIN_ID):
+    return
+  if message.text and message.text.startswith("/"):
+    pending_channel_setup.pop(str(message.from_user.id), None)
+    start(message)
+    return
+
+  uid = str(message.from_user.id)
+  info = pending_channel_setup.pop(uid, None)
+  if not info:
+    bot.reply_to(message, "❌ اطلاعات لینک پیدا نشد. لطفاً دوباره از /GROUP اقدام کنید.")
+    return
+
+  display_name = (message.text or "").strip() or info["default_name"]
+  url = info["url"]
+  ch_id = info["id"]
+
+  channels = load_channels()
+  channels.append({"name": display_name, "url": url, "id": ch_id})
+  save_channels(channels)
+  bot.reply_to(message, f"✅ کانال {display_name} با لینک {url} و آیدی {ch_id} با موفقیت اضافه شد!")
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("del_ch_"))
